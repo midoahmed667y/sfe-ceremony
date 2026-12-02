@@ -429,14 +429,22 @@
       pointer-events: none;
     }
 
+    /* Completely hidden while show is playing — fades in cleanly when you tap/click the screen */
     body.stage-only #revealBtn {
-      opacity: 0.05;
-      background: rgba(0, 0, 0, 0.4);
-      border-color: rgba(255, 255, 255, 0.15);
+      opacity: 0;
+      pointer-events: none;
+      padding: 10px 16px;
+      font-size: 0.86rem;
+      background: rgba(206, 17, 38, 0.9);
+      border: 1.5px solid rgba(255, 255, 255, 0.48);
+      color: #ffffff;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+      transition: opacity 0.25s ease;
     }
 
-    body.stage-only #revealBtn:hover {
-      opacity: 0.92;
+    body.stage-only.show-exit #revealBtn {
+      opacity: 1;
+      pointer-events: auto;
     }
 
     #livePill {
@@ -1639,6 +1647,7 @@
           <button type="button" class="action-btn" id="toggleCaptionBtn">إخفاء النص السفلي</button>
         </div>
         <span class="status-note" id="anthemStatus">علم مصر القماشي الحقيقي جاهز — <strong>ارفع السلام الجمهوري من الجهاز أو Drive</strong></span>
+        <iframe id="driveAnthemFrame" allow="autoplay" title="مشغل صوت السلام الجمهوري من Google Drive" style="display:none; width:100%; height:72px; border:1px solid rgba(229,190,92,0.45); border-radius:10px; background:#0b162c;"></iframe>
       </div>
 
       <!-- Panel 3: Activities Video Controls -->
@@ -1973,12 +1982,44 @@
       function setStageOnly(hide) {
         state.stageOnly = hide;
         document.body.classList.toggle('stage-only', hide);
-        revealIcon.textContent = hide ? '🎛️' : '👁️';
-        revealText.textContent = hide ? 'التحكم' : 'إخفاء التحكم';
+        document.body.classList.remove('show-exit');
+        revealIcon.textContent = hide ? '✕' : '👁️';
+        revealText.textContent = hide ? 'خروج / إظهار التحكم' : 'إخفاء التحكم';
+        if (!hide && document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
         setTimeout(resizeFlagCanvas, 60);
       }
 
-      revealBtn.addEventListener('click', () => setStageOnly(!state.stageOnly));
+      revealBtn.addEventListener('click', () => {
+        if (state.stageOnly || document.fullscreenElement) {
+          setStageOnly(false);
+        } else {
+          setStageOnly(true);
+        }
+      });
+
+      // Automatically bring controls back if user exits browser fullscreen (Esc / Android swipe)
+      document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement && state.stageOnly) {
+          setStageOnly(false);
+        }
+      });
+
+      // Auto-hide exit button while show is playing; show for 3.5s whenever screen is tapped or clicked
+      let exitHideTimer = null;
+      function flashExitButton() {
+        if (!state.stageOnly) return;
+        document.body.classList.add('show-exit');
+        clearTimeout(exitHideTimer);
+        exitHideTimer = setTimeout(() => {
+          document.body.classList.remove('show-exit');
+        }, 3500);
+      }
+
+      document.getElementById('stage').addEventListener('pointerdown', () => {
+        if (state.stageOnly) flashExitButton();
+      });
 
       function toggleFullscreen() {
         const el = document.documentElement;
@@ -2196,12 +2237,49 @@
       staticImgInput.addEventListener('change', (e) => handleStaticFile(e.target.files && e.target.files[0]));
       modalStaticInput.addEventListener('change', (e) => handleStaticFile(e.target.files && e.target.files[0]));
 
+      function applyDriveImageById(id) {
+        const candidates = [
+          'https://drive.google.com/thumbnail?id=' + id + '&sz=w3840',
+          'https://lh3.googleusercontent.com/d/' + id + '=w2048',
+          'https://drive.google.com/uc?export=view&id=' + id
+        ];
+        let attempt = 0;
+        function tryLoad() {
+          if (attempt >= candidates.length) {
+            showToast('تعذر فتح صورة Drive — تأكد إنها «أي شخص لديه الرابط»');
+            return;
+          }
+          const url = candidates[attempt++];
+          customStaticImg.onload = function () {
+            customStaticImg.style.display = 'block';
+            defaultBackdrop.style.display = 'none';
+            resetStaticBtn.style.display = 'inline-flex';
+            state.hasCustomStatic = true;
+            staticStatus.innerHTML = 'المعروض: <strong>صورة من Google Drive</strong>';
+            modalStaticName.textContent = '✅ جاهز: صورة من Google Drive';
+            badgeStatic.textContent = '✅ تم الرفع';
+            badgeStatic.classList.add('ok');
+            cardStatic.classList.add('ready');
+            updateMediaCount();
+            showToast('✅ تم تحميل الصورة من Google Drive بنجاح');
+          };
+          customStaticImg.onerror = tryLoad;
+          customStaticImg.src = url;
+        }
+        tryLoad();
+      }
+
       loadDriveStaticBtn.addEventListener('click', () => {
         const raw = driveStaticUrl.value.trim();
         if (!raw) { showToast('الصق رابط الصورة من Google Drive الأول'); return; }
         const id = extractGoogleDriveId(raw);
-        const url = id ? ('https://lh3.googleusercontent.com/d/' + id + '=w3840') : raw;
-        applyStaticImage(url, id ? ('صورة من Google Drive (' + id.slice(0, 6) + '...)') : 'صورة من رابط خارجي');
+        if (id) {
+          applyDriveImageById(id);
+          broadcastSync({ type: 'media_url', kind: 'static_drive_id', id: id });
+        } else {
+          applyStaticImage(raw, 'صورة من رابط خارجي');
+          broadcastSync({ type: 'media_url', kind: 'static', url: raw, label: 'صورة من رابط خارجي' });
+        }
       });
 
       fitModeBtn.addEventListener('click', () => {
@@ -2228,6 +2306,11 @@
 
       // ================= ANTHEM AUDIO HANDLERS (DEVICE + GOOGLE DRIVE) =================
       function applyAnthemAudio(src, labelName) {
+        if (typeof driveAnthemFrame !== 'undefined' && driveAnthemFrame) {
+          driveAnthemFrame.style.display = 'none';
+          driveAnthemFrame.src = '';
+        }
+        state.anthemIsDriveEmbed = false;
         anthemAudio.src = src;
         anthemAudio.load();
         state.hasAnthemAudio = true;
@@ -2259,12 +2342,39 @@
       anthemAudioInput.addEventListener('change', (e) => handleAnthemFile(e.target.files && e.target.files[0]));
       modalAnthemInput.addEventListener('change', (e) => handleAnthemFile(e.target.files && e.target.files[0]));
 
+      const driveAnthemFrame = document.getElementById('driveAnthemFrame');
+      state.anthemIsDriveEmbed = false;
+
+      function applyDriveAnthemById(id) {
+        anthemAudio.pause();
+        anthemAudio.removeAttribute('src');
+        state.anthemIsDriveEmbed = true;
+        state.hasAnthemAudio = true;
+        driveAnthemFrame.src = 'https://drive.google.com/file/d/' + id + '/preview';
+        driveAnthemFrame.style.display = 'block';
+        anthemStatus.innerHTML = '✅ جاهز من Google Drive — <strong>اضغط تشغيل من مشغل Drive بالأسفل</strong>';
+        modalAnthemName.textContent = '✅ جاهز: السلام الجمهوري (مشغل Google Drive)';
+        badgeAnthem.textContent = '✅ جاهز';
+        badgeAnthem.classList.add('ok');
+        cardAnthem.classList.add('ready');
+        updateMediaCount();
+        showToast('✅ تم تحميل السلام الجمهوري من Google Drive');
+      }
+
       loadDriveAnthemBtn.addEventListener('click', () => {
         const raw = driveAnthemUrl.value.trim();
         if (!raw) { showToast('الصق رابط السلام الجمهوري من Google Drive الأول'); return; }
         const id = extractGoogleDriveId(raw);
-        const url = id ? ('https://drive.google.com/uc?export=download&id=' + id) : raw;
-        applyAnthemAudio(url, id ? ('السلام الجمهوري من Google Drive') : 'صوت من رابط خارجي');
+        if (id) {
+          applyDriveAnthemById(id);
+          broadcastSync({ type: 'media_url', kind: 'anthem_drive_id', id: id });
+        } else {
+          driveAnthemFrame.style.display = 'none';
+          driveAnthemFrame.src = '';
+          state.anthemIsDriveEmbed = false;
+          applyAnthemAudio(raw, 'صوت من رابط خارجي');
+          broadcastSync({ type: 'media_url', kind: 'anthem', url: raw, label: 'صوت من رابط خارجي' });
+        }
       });
 
       anthemPlayBtn.addEventListener('click', () => {
@@ -2360,15 +2470,24 @@
       videoInputEmpty.addEventListener('change', (e) => loadVideoFile(e.target.files && e.target.files[0]));
       modalVideoInput.addEventListener('change', (e) => loadVideoFile(e.target.files && e.target.files[0]));
 
+      state.driveVideoUrlSaved = '';
+
       loadDriveVideoBtn.addEventListener('click', () => {
         const raw = driveVideoUrl.value.trim();
         if (!raw) { showToast('الصق رابط الفيديو من Google Drive الأول'); return; }
         const id = extractGoogleDriveId(raw);
         if (id) {
-          // Official Google Drive embed preview player (bypasses Drive virus-scan/CORS block on <video>)
-          applyVideoSource('https://drive.google.com/file/d/' + id + '/preview', 'فيديو من Google Drive', true);
+          const embedUrl = 'https://drive.google.com/file/d/' + id + '/preview';
+          state.driveVideoUrlSaved = embedUrl;
+          applyVideoSource(embedUrl, 'فيديو من Google Drive (مشغل مباشر)', true);
+          broadcastSync({ type: 'media_url', kind: 'video', url: embedUrl, label: 'فيديو من Google Drive', isDriveEmbed: true });
+          closeMediaModal();
+          switchScene('video');
+          showToast('✅ تم فتح فيديو Drive — اضغط زر التشغيل ▶ في نص الفيديو');
         } else {
+          state.driveVideoUrlSaved = '';
           applyVideoSource(raw, 'فيديو من رابط خارجي', false);
+          broadcastSync({ type: 'media_url', kind: 'video', url: raw, label: 'فيديو من رابط خارجي', isDriveEmbed: false });
         }
       });
 
@@ -2749,11 +2868,124 @@
             videoRestartBtn.click();
           } else if (msg.type === 'stage_only' && typeof msg.hide === 'boolean') {
             setStageOnly(msg.hide);
+          } else if (msg.type === 'media_url') {
+            if (msg.kind === 'static_drive_id' && msg.id) applyDriveImageById(msg.id);
+            else if (msg.kind === 'anthem_drive_id' && msg.id) applyDriveAnthemById(msg.id);
+            else if (msg.kind === 'static') applyStaticImage(msg.url, msg.label || 'صورة من الموبايل');
+            else if (msg.kind === 'anthem') applyAnthemAudio(msg.url, msg.label || 'صوت من الموبايل');
+            else if (msg.kind === 'video') {
+              if (msg.isDriveEmbed) state.driveVideoUrlSaved = msg.url;
+              applyVideoSource(msg.url, msg.label || 'فيديو من الموبايل', !!msg.isDriveEmbed);
+            }
+          } else if (msg.type === 'file_start') {
+            incomingFiles[msg.id] = {
+              kind: msg.kind,
+              name: msg.name,
+              mime: msg.mime,
+              total: msg.total,
+              chunks: new Array(msg.total),
+              received: 0
+            };
+            showToast('جاري استقبال ' + msg.name + ' من الموبايل...');
+          } else if (msg.type === 'file_chunk') {
+            const f = incomingFiles[msg.id];
+            if (f) {
+              f.chunks[msg.index] = msg.data;
+              f.received++;
+              if (f.received === f.total) {
+                const b64 = f.chunks.join('');
+                const binStr = atob(b64);
+                const bytes = new Uint8Array(binStr.length);
+                for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+                const blobUrl = URL.createObjectURL(new Blob([bytes], { type: f.mime || 'application/octet-stream' }));
+                delete incomingFiles[msg.id];
+                if (f.kind === 'static') applyStaticImage(blobUrl, f.name + ' (من الموبايل)');
+                else if (f.kind === 'anthem') applyAnthemAudio(blobUrl, f.name + ' (من الموبايل)');
+                else if (f.kind === 'video') applyVideoSource(blobUrl, f.name + ' (من الموبايل)', false);
+                showToast('✅ تم استلام وتشغيل: ' + f.name);
+              }
+            }
           }
         } finally {
           setTimeout(() => { applyingRemote = false; }, 60);
         }
       }
+
+      const incomingFiles = {};
+
+      // Send a local file (Image / Audio / Video) from Phone -> Laptop over WebRTC chunks
+      function sendFileOverSync(kind, file) {
+        if (applyingRemote || !file) return;
+        const hasTarget = (syncRole === 'remote' && remoteConn && remoteConn.open) ||
+                          (syncRole === 'host' && peerConns.some(c => c && c.open));
+        if (!hasTarget) return;
+
+        // Warn gently if video > 35MB over mobile WebRTC
+        if (file.size > 35 * 1024 * 1024) {
+          showToast('الملف كبير (' + Math.round(file.size / (1024*1024)) + 'MB) — جاري الإرسال، استنى ثواني...');
+        } else {
+          showToast('📤 جاري مزامنة ' + file.name + ' مع الشاشة...');
+        }
+
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          const commaIdx = dataUrl.indexOf(',');
+          if (commaIdx === -1) return;
+          const b64 = dataUrl.slice(commaIdx + 1);
+          const chunkSize = 48000; // safe WebRTC chunk size
+          const total = Math.ceil(b64.length / chunkSize);
+          const id = 'f_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+
+          broadcastSync({
+            type: 'file_start',
+            id: id,
+            kind: kind,
+            name: file.name,
+            mime: file.type,
+            total: total
+          });
+
+          let idx = 0;
+          function pump() {
+            if (idx >= total) {
+              showToast('✅ تمت مزامنة ' + file.name + ' على شاشة العرض!');
+              return;
+            }
+            broadcastSync({
+              type: 'file_chunk',
+              id: id,
+              index: idx,
+              data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize)
+            });
+            idx++;
+            setTimeout(pump, 12);
+          }
+          pump();
+        };
+        reader.readAsDataURL(file);
+      }
+
+      // Hook local file uploads & Drive URL loads into live Sync
+      const origHandleStaticFile = handleStaticFile;
+      handleStaticFile = function (file) {
+        origHandleStaticFile(file);
+        sendFileOverSync('static', file);
+      };
+
+      const origHandleAnthemFile = handleAnthemFile;
+      handleAnthemFile = function (file) {
+        origHandleAnthemFile(file);
+        sendFileOverSync('anthem', file);
+      };
+
+      const origLoadVideoFile = loadVideoFile;
+      loadVideoFile = function (file) {
+        origLoadVideoFile(file);
+        sendFileOverSync('video', file);
+      };
+
+
 
       // Hook existing actions into broadcastSync
       const origSwitchScene = switchScene;

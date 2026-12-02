@@ -212,12 +212,17 @@
       background: #000000;
     }
 
-    #activityVideo {
+    #activityVideo,
+    #driveVideoFrame {
       width: 100%;
       height: 100%;
-      object-fit: contain;
+      border: 0;
       background: #000000;
       display: none;
+    }
+
+    #activityVideo {
+      object-fit: contain;
     }
 
     .video-empty-state {
@@ -1360,6 +1365,7 @@
     <!-- Scene 3: Activities Video -->
     <div id="scene-video" class="scene">
       <video id="activityVideo" playsinline></video>
+      <iframe id="driveVideoFrame" allow="autoplay; fullscreen" allowfullscreen title="فيديو الأنشطة من Google Drive"></iframe>
       <div id="videoEmpty" class="video-empty-state">
         <div style="font-size:2.6rem;">🎬</div>
         <h3>فيديو الأنشطة الطلابية</h3>
@@ -2310,19 +2316,35 @@
       });
 
       // ================= VIDEO HANDLERS (DEVICE + GOOGLE DRIVE) =================
-      function applyVideoSource(src, labelName) {
-        activityVideo.src = src;
-        activityVideo.load();
-        activityVideo.style.display = 'block';
+      const driveVideoFrame = document.getElementById('driveVideoFrame');
+      state.videoIsDriveEmbed = false;
+
+      function applyVideoSource(src, labelName, isDriveEmbed) {
+        state.videoIsDriveEmbed = !!isDriveEmbed;
         videoEmpty.style.display = 'none';
         state.hasVideo = true;
+
+        if (state.videoIsDriveEmbed) {
+          activityVideo.pause();
+          activityVideo.removeAttribute('src');
+          activityVideo.style.display = 'none';
+          driveVideoFrame.src = src;
+          driveVideoFrame.style.display = 'block';
+        } else {
+          driveVideoFrame.src = '';
+          driveVideoFrame.style.display = 'none';
+          activityVideo.src = src;
+          activityVideo.load();
+          activityVideo.style.display = 'block';
+        }
+
         modalVideoName.textContent = '✅ جاهز: ' + labelName;
         badgeVideo.textContent = '✅ جاهز';
         badgeVideo.classList.add('ok');
         cardVideo.classList.add('ready');
         updateMediaCount();
         showToast('تم تحميل فيديو الأنشطة بنجاح');
-        if (state.scene === 'video') {
+        if (state.scene === 'video' && !state.videoIsDriveEmbed) {
           activityVideo.play().then(() => {
             videoPlayPauseBtn.textContent = '⏸️ إيقاف مؤقت';
           }).catch(() => {});
@@ -2331,7 +2353,7 @@
 
       function loadVideoFile(file) {
         if (!file) return;
-        applyVideoSource(URL.createObjectURL(file), file.name);
+        applyVideoSource(URL.createObjectURL(file), file.name, false);
       }
 
       videoInput.addEventListener('change', (e) => loadVideoFile(e.target.files && e.target.files[0]));
@@ -2342,8 +2364,12 @@
         const raw = driveVideoUrl.value.trim();
         if (!raw) { showToast('الصق رابط الفيديو من Google Drive الأول'); return; }
         const id = extractGoogleDriveId(raw);
-        const url = id ? ('https://drive.google.com/uc?export=download&id=' + id) : raw;
-        applyVideoSource(url, id ? ('فيديو من Google Drive') : 'فيديو من رابط خارجي');
+        if (id) {
+          // Official Google Drive embed preview player (bypasses Drive virus-scan/CORS block on <video>)
+          applyVideoSource('https://drive.google.com/file/d/' + id + '/preview', 'فيديو من Google Drive', true);
+        } else {
+          applyVideoSource(raw, 'فيديو من رابط خارجي', false);
+        }
       });
 
       videoPlayPauseBtn.addEventListener('click', () => {
